@@ -10,7 +10,7 @@ import unittest
 import xml.etree.ElementTree as ET
 
 
-SCRIPT = Path(__file__).resolve().parents[1] / "skills" / "vllm-performance" / "scripts" / "analyze_results.py"
+SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "analyze_results.py"
 SPEC = importlib.util.spec_from_file_location("analyze_results", SCRIPT)
 analysis = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(analysis)

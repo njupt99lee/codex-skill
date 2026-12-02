@@ -11,7 +11,7 @@ import tempfile
 import unittest
 
 
-SCRIPT = Path(__file__).resolve().parents[1] / "skills" / "vllm-performance" / "scripts" / "make_plan.py"
+SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "make_plan.py"
 SPEC = importlib.util.spec_from_file_location("make_plan", SCRIPT)
 make_plan = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(make_plan)
