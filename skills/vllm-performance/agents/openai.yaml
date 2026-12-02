@@ -1,0 +1,6 @@
+interface:
+  display_name: "vLLM 通用性能测试"
+  short_description: "通过平台开展模型基线、参数对照与并发测试，整理延迟、吞吐和资源证据"
+  default_prompt: "使用 $vllm-performance，通过我指定的平台为目标模型建立性能基线、评估参数和并发，并解释测试证据与结论边界。"
+policy:
+  allow_implicit_invocation: true

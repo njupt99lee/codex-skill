@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "execution_mode": "platform-ui",
+  "model_label": "待从平台选择实际模型",
+  "hardware_label": "待从平台记录硬件与软件版本",
+  "target": {"platform_url": null, "node_ids": [], "device_ids": []},
+  "baseline_parameters": {
+    "max_num_seqs": 32,
+    "max_num_batched_tokens": 8192,
+    "max_model_len": 65536
+  },
+  "parameter_candidates": {
+    "max_num_seqs": [16, 32, 64],
+    "max_num_batched_tokens": [4096, 8192, 16384]
+  },
+  "scenarios": [
+    {"id": "short-input-balanced", "input_tokens": 1024, "output_tokens": 1024, "cache_state": "cold", "dataset_id": "example-random-seed-42", "ignore_eos": true},
+    {"id": "long-input-short-output", "input_tokens": 16384, "output_tokens": 256, "cache_state": "cold", "dataset_id": "example-random-seed-42", "ignore_eos": true},
+    {"id": "long-output", "input_tokens": 4096, "output_tokens": 4096, "cache_state": "cold", "dataset_id": "example-random-seed-42", "ignore_eos": true}
+  ],
+  "concurrency": [1, 2, 4, 8, 16, 32],
+  "tuning_probe_concurrency": [8],
+  "repetitions": 3,
+  "minimum_requests": 50,
+  "requests_per_concurrency": 10,
+  "warmup_requests": 10,
+  "max_runs": 120,
+  "max_configurations": 16,
+  "max_total_requests": 100000,
+  "slo": {"ttft_p99_ms": null, "tpot_p99_ms": null, "max_failure_rate": null}
+}
