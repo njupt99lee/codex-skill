@@ -6,9 +6,9 @@
 
 ## 安装与使用
 
-Skill 位于 [`vllm-test`](SKILL.md) 目录，调用名称仍为 `vllm-performance`。可使用 Codex 的 skill-installer 从以下目录安装，并指定安装名称为 `vllm-performance`；手动安装时，将此目录复制到自己的 Codex skills 目录并命名为 `vllm-performance`：
+Skill 位于 [`vllm-performance`](SKILL.md) 目录，调用名称为 `vllm-performance`。可使用 Codex 的 skill-installer 从以下目录安装；手动安装时，将整个 `vllm-performance` 目录复制到自己的 Codex skills 目录：
 
-`https://github.com/njupt99lee/codex-skill/tree/main/vllm-test`
+`https://github.com/njupt99lee/codex-skill/tree/main/vllm-performance`
 
 安装后可这样发起任务：
 
@@ -27,7 +27,7 @@ Skill 位于 [`vllm-test`](SKILL.md) 目录，调用名称仍为 `vllm-performan
 
 ## 本地辅助工具
 
-Python 3.10+，仅使用标准库，无需安装 vLLM、Optuna、Ray 或 GuideLLM。以下命令从 `vllm-test` 目录运行；它们不会触发服务器操作。
+Python 3.10+，仅使用标准库，无需安装 vLLM、Optuna、Ray 或 GuideLLM。以下命令从 `vllm-performance` 目录运行；它们不会触发服务器操作。
 
 1. 复制并编辑 [`profile.example.json`](assets/profile.example.json)。示例模型、硬件及资源范围均未指定，参数数值只用于演示，不代表任何模型的推荐配置。
 2. 生成固定参数并发计划：

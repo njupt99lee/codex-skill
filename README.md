@@ -4,6 +4,6 @@
 
 | 目录 | Skill | 用途 |
 |---|---|---|
-| [vllm-test](vllm-test/README.md) | `vllm-performance` | 通过平台界面完成通用 vLLM 性能基线、参数对照、并发测试与结果分析 |
+| [vllm-performance](vllm-performance/README.md) | `vllm-performance` | 通过平台界面完成通用 vLLM 性能基线、参数对照、并发测试与结果分析 |
 
 各 skill 的安装方法、调用示例和校验命令见其 README。
