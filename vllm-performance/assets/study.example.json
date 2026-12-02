@@ -1,0 +1,45 @@
+{
+  "schema_version": 1,
+  "execution_mode": "platform-ui",
+  "mode": "simulation",
+  "target_fingerprint": "example-target-replace-with-verified-model-engine-hardware-fingerprint",
+  "workload_fingerprint": "example-probe-replace-with-frozen-data-concurrency-cache-sampling-fingerprint",
+  "baseline_parameters": {
+    "max_num_seqs": 32,
+    "max_num_batched_tokens": 8192,
+    "max_model_len": 65536,
+    "enable_prefix_caching": false
+  },
+  "search_space": {
+    "max_num_seqs": [16, 32, 64],
+    "max_num_batched_tokens": [4096, 8192, 16384]
+  },
+  "parameter_evidence": {
+    "max_num_seqs": "EXAMPLE: replace with platform field and runtime support evidence",
+    "max_num_batched_tokens": "EXAMPLE: replace with platform field and runtime support evidence"
+  },
+  "objectives": [
+    {"metric": "output_tokens_per_s", "direction": "max"},
+    {"metric": "ttft_p99_ms", "direction": "min"},
+    {"metric": "tpot_p99_ms", "direction": "min"}
+  ],
+  "constraints": {},
+  "strategy": "adaptive",
+  "repeats": 3,
+  "requests_per_trial": 100,
+  "warmup_requests": 3,
+  "max_trial_failure_rate": 0,
+  "continue_after_failure": false,
+  "patience": 0,
+  "budget": {
+    "max_configurations": 8,
+    "max_trials": 24,
+    "max_total_requests": 2472,
+    "max_walltime_s": 10800
+  },
+  "metadata": {
+    "example_only": true,
+    "instructions": "All example values are placeholders, not recommended model settings. For real use, verify the platform target/parameters/workload, replace evidence and fingerprints, and explicitly set mode to measured. This file itself starts no tests.",
+    "probe": "Record the fixed client concurrency, actual workload/data revision, tokenizer/template, cache handling, sampling and output policy; no model or card count is assumed."
+  }
+}

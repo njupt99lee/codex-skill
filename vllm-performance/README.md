@@ -1,67 +1,79 @@
-# 通用 vLLM 性能测试 Skill
+# 通用 vLLM 平台自动调优 Skill
 
-面向通过管理平台部署和测试 vLLM 模型的中文 Codex skill。它帮助完成基线压测、启动参数对照、固定参数并发扫描、资源瓶颈分析和报告整理。
+让 Codex 通过管理平台自动完成 **基线→选择参数→部署核验→压测→按结果继续搜索或回退→复测→冻结配置与容量验证**。它面向任意已被平台和运行时支持的模型、硬件与资源规模，不固定厂商、卡数或设备编号。
 
-**不限定模型、厂商、卡数或设备编号。所有实际部署、参数修改、服务重启和负载测试均通过平台界面完成。** 仓库内 Python 工具只在本地生成计划、检查结果和绘图，不连接模型服务，不调用平台私有 API，不管理推理进程。
+这里的自动调优由两部分组成：Codex 操作平台界面，离线控制器管理试验状态并根据结果决定下一步。只运行 Python 脚本不会启动服务或产生压力；报告是调优决定的证据，不能代替真实执行。
 
-## 安装与使用
+## 使用
 
-Skill 位于 [`vllm-performance`](SKILL.md) 目录，调用名称为 `vllm-performance`。可使用 Codex 的 skill-installer 从以下目录安装；手动安装时，将整个 `vllm-performance` 目录复制到自己的 Codex skills 目录：
+Skill 目录与调用名均为 `vllm-performance`，仓库路径：
 
 `https://github.com/njupt99lee/codex-skill/tree/main/vllm-performance`
 
-安装后可这样发起任务：
+自动调优示例：
 
-> 使用 $vllm-performance，通过我指定的平台测试当前部署的模型。先保持启动参数不变建立基线，确认本次节点与设备范围，再比较不同输入输出和并发。每次调参说明参数含义、原因、预期收益与实测结果。不要通过 SSH 或独立脚本压测。
+> 使用 $vllm-performance，通过这个平台自动优化当前模型。在现有资源范围内建立必要基线，然后迭代平台支持的启动参数，比较吞吐、TTFT 和 TPOT；在预算内复测候选，给出最终配置、相对基线的收益与代价。每次调整解释含义和实测效果。所有部署与测试都通过平台界面完成。
 
-> 使用 $vllm-performance，分析这些平台导出的三轮结果；只整理数据，不启动新测试。给出吞吐、TTFT、TPOT 三张折线图，说明满足业务阈值的候选并发和证据不足的部分。
+只测基线或只分析时明确限定即可：
 
-## 两种实验必须分开
+> 使用 $vllm-performance，只建立性能基线，不修改启动参数。
 
-| 实验 | 固定什么 | 改变什么 | 回答什么问题 |
-|---|---|---|---|
-| 启动参数对照 | 模型、资源、数据集、输入输出、缓存状态与测试负载 | 少量已被平台和运行时支持的启动参数 | 哪组配置在目标负载下更合适 |
-| 并发容量扫描 | 已选启动参数和场景 | 客户端请求并发，或平台明确支持的到达率 | 满足业务延迟与成功率要求时能承受多大负载 |
+> 使用 $vllm-performance，只分析这些已有结果，不启动新测试。
 
-搜索得到的候选还需要独立复测、持续运行及真实任务验证。“已测候选最好”不等于全局最优或硬件极限。
+暂停会保留已完成证据和待处理试验，不因打开报告或修改 skill 而继续平台测试。
 
-## 本地辅助工具
+## 自动调优会做什么
 
-Python 3.10+，仅使用标准库，无需安装 vLLM、Optuna、Ray 或 GuideLLM。以下命令从 `vllm-performance` 目录运行；它们不会触发服务器操作。
+| 阶段 | 行为与产物 |
+|---|---|
+| 核验与基线 | 记录模型、软件、资源、完整配置、恢复来源和固定负载 |
+| 参数搜索 | 在明确的离散候选和预算内，根据已完成结果选择下一组参数；支持自适应邻域搜索或小空间网格搜索 |
+| 平台执行 | Codex 修改 UI 参数，核验运行时实际生效，等待健康后预热并使用平台内置工具压测 |
+| 结果反馈 | 保留每轮结果与证据，比较目标／约束和 Pareto 候选，决定继续、复测、回退或停止 |
+| 验证与收尾 | 冻结候选后测容量与稳定性，交付实际运行配置、基线收益、取舍和回滚来源 |
 
-1. 复制并编辑 [`profile.example.json`](assets/profile.example.json)。示例模型、硬件及资源范围均未指定，参数数值只用于演示，不代表任何模型的推荐配置。
-2. 生成固定参数并发计划：
+没有延迟阈值也能搜索。明确单一目标时优化该目标；未指定优先级时比较吞吐与延迟的非支配候选，不凭空构造“综合最优”。不同业务场景分别比较，不能无说明地把多场景混为一个分数。
+
+## 本地工具
+
+Python 3.10+，仅使用标准库，不需要安装 vLLM、Optuna、Ray 或 GuideLLM。以下命令均在本地管理文件，不连接平台或模型服务。
+
+自动调优使用[控制器参考](references/autotuning.md)和 `assets/study.example.json`：
 
 ```bash
-python scripts/make_plan.py assets/profile.example.json --mode capacity --output capacity-plan.json
+python scripts/autotune.py init --config study.json --state state.json
+python scripts/autotune.py next --state state.json
+# Codex 在平台 UI 完成返回的试验，保存真实 observation.json 后：
+python scripts/autotune.py record --state state.json --observation observation.json
+python scripts/autotune.py next --state state.json
+python scripts/autotune.py status --state state.json
 ```
 
-3. 或生成参数对照计划：
+不要把样例的模拟模式直接当成实际部署档案。使用真实目标时填写核验过的指纹、参数支持证据、负载和预算。控制器的候选必须由 UI 实测后回写；它不会自行执行远端操作。
+
+基线或容量的一次性清单仍可使用：
 
 ```bash
-python scripts/make_plan.py assets/profile.example.json --mode tune --strategy one-factor --output tuning-plan.json
-```
-
-4. 完成平台测试后，按[数据契约](references/data-contract.md)整理为 `results.json`，离线分析：
-
-```bash
+python scripts/make_plan.py profile.json --mode capacity --output capacity-plan.json
+python scripts/make_plan.py profile.json --mode tune --strategy one-factor --output tuning-plan.json
 python scripts/analyze_results.py results.json --output-dir analysis
 ```
 
-业务明确给出阈值后，可以增加 `--max-ttft-p99-ms`、`--max-tpot-p99-ms`、`--max-failure-rate`。三项不齐全时只输出观测结果，不自动推荐达标配置。脚本保留各轮分位数，不将多个 p99 平均成“总体 p99”。
+`make_plan.py` 的静态两参数计划与 `autotune.py` 的反馈搜索用途不同。`analyze_results.py` 接受[规范化结果](references/data-contract.md)，输出 `summary.json`、`summary.md` 和吞吐／TTFT／TPOT 三张 SVG；其原有“完整三项 SLO 后推荐”的分析规则不限制自动调优控制器使用部分约束或无约束搜索。分位数保留每轮数值，不能把多个 p99 平均成总体 p99。
 
-输出包括 `summary.json`、`summary.md`，以及吞吐、TTFT、TPOT 三张 SVG 折线图；延迟保留各轮 p50／p99，失败档位断线。`assets/results.synthetic.json` 是检验工具的虚构数据，明确标记为 `synthetic`，不能成为真实性能证据或合格候选。
+## 与参考项目的关系
 
-## 来源与适配
+参考 [openshift-psap/auto-tuning-vllm](https://github.com/openshift-psap/auto-tuning-vllm) 的试验管理、结果反馈和多目标取舍，以及 [vLLM benchmarks/auto_tune](https://github.com/vllm-project/vllm/tree/main/benchmarks/auto_tune) 的参数组合搜索和延迟约束。
 
-参考 [openshift-psap/auto-tuning-vllm](https://github.com/openshift-psap/auto-tuning-vllm) 的试验管理、多目标取舍与结果组织，以及 [vLLM benchmarks/auto_tune](https://github.com/vllm-project/vllm/tree/main/benchmarks/auto_tune) 的参数组合搜索和延迟约束思路。实现与操作规范为本仓库独立编写，没有打包或执行上游自动启停脚本。
+本实现独立编写：使用 Codex 的平台 UI 操作替代上游 Ray／Shell 的服务管理，并以有界离散搜索控制器保存反馈状态；没有运行或复现 Optuna／贝叶斯优化。固定提交与逐项差异见[来源核查](references/upstreams.md)。
 
-两个上游的目标、环境、实现限制与固定提交链接见[来源核查](references/upstreams.md)。本项目不声称自动适配平台未提供的功能，也不把 NVIDIA、TPU 或 Ascend 的参数相互照搬。
-
-## 本地校验
+## 验证与范围
 
 ```bash
 python -m unittest discover -s tests -v
 ```
 
-这里验证离线计划和统计逻辑，不代表已经在任何真实模型或硬件上完成兼容性认证。真实平台截图、端点、日志、业务提示词和压测报告应保留在本地，不纳入公开仓库。
+离线测试验证候选选择、约束、预算、回退、暂停续跑和统计逻辑，不代表在任意真实模型、硬件或平台上完成端到端认证。脚本不使用 SSH、容器终端、独立压测或隐藏 API；平台不支持的功能明确标为未验证。
+
+实际报告应包含经验证的参数配置、相对基线变化、每次调参理由、失败与回退记录、三张性能图和真实资源证据。内部地址、业务提示词、截图及原始日志保留在任务本地，不随 skill 自动发布。
+
