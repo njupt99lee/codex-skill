@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "configuration_id": "replace-with-frozen-configuration-id",
+  "scenario_id": "long-input-long-output",
+  "workload_fingerprint": "replace-with-long-input-long-output-workload-fingerprint",
+  "measurement_kind": "synthetic",
+  "mode": "pareto",
+  "lower_concurrency": 32,
+  "upper_concurrency": 64,
+  "min_repeats": 3,
+  "resolution": 1,
+  "max_new_points": 8,
+  "constraints": {
+    "max_ttft_p99_ms": null,
+    "max_tpot_p99_ms": null,
+    "max_failure_rate": null
+  }
+}

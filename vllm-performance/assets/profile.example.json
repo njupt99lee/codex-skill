@@ -14,9 +14,10 @@
     "max_num_batched_tokens": [4096, 8192, 16384]
   },
   "scenarios": [
-    {"id": "short-input-balanced", "input_tokens": 1024, "output_tokens": 1024, "cache_state": "cold", "dataset_id": "example-random-seed-42", "ignore_eos": true},
-    {"id": "long-input-short-output", "input_tokens": 16384, "output_tokens": 256, "cache_state": "cold", "dataset_id": "example-random-seed-42", "ignore_eos": true},
-    {"id": "long-output", "input_tokens": 4096, "output_tokens": 4096, "cache_state": "cold", "dataset_id": "example-random-seed-42", "ignore_eos": true}
+    {"id": "exploratory-4k-1k", "input_tokens": 4096, "output_tokens": 1024, "cache_state": "cold", "dataset_id": "example-random-seed-42", "ignore_eos": true},
+    {"id": "exploratory-8k-2k", "input_tokens": 8192, "output_tokens": 2048, "cache_state": "cold", "dataset_id": "example-random-seed-42", "ignore_eos": true},
+    {"id": "exploratory-16k-2k", "input_tokens": 16384, "output_tokens": 2048, "cache_state": "cold", "dataset_id": "example-random-seed-42", "ignore_eos": true},
+    {"id": "exploratory-32k-4k", "input_tokens": 32768, "output_tokens": 4096, "cache_state": "cold", "dataset_id": "example-random-seed-42", "ignore_eos": true}
   ],
   "concurrency": [1, 2, 4, 8, 16, 32],
   "tuning_probe_concurrency": [8],
@@ -27,5 +28,11 @@
   "max_runs": 120,
   "max_configurations": 16,
   "max_total_requests": 100000,
-  "slo": {"ttft_p99_ms": null, "tpot_p99_ms": null, "max_failure_rate": null}
+  "slo": {"ttft_p99_ms": null, "tpot_p99_ms": null, "max_failure_rate": null},
+  "metadata": {
+    "example_only": true,
+    "workload_selection": "Exploratory long-input/output examples, not a required matrix or measured business distribution. Replace combinations using actual tasks, joint ISL/OSL distributions, context limit and budget. Add or remove lengths as needed; diagnostic short-input/long-output tests cannot replace business workloads.",
+    "output_policy": "ignore_eos=true is a controlled fixed-length probe, not real business replay. For replay use actual stopping conditions and record achieved ISL/OSL.",
+    "capacity_search": "This list is coarse scanning only. Freeze parameters, then use references/capacity-search.md and refine_capacity.py to refine transition intervals. No business SLO is assumed."
+  }
 }

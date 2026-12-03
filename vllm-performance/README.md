@@ -26,13 +26,17 @@ Skill 目录与调用名均为 `vllm-performance`，仓库路径：
 
 | 阶段 | 行为与产物 |
 |---|---|
-| 核验与基线 | 记录模型、软件、资源、完整配置、恢复来源和固定负载 |
+| 核验与基线 | 记录模型、软件、资源、完整配置、恢复来源，并按业务输入／输出分布选择代表负载 |
 | 参数搜索 | 在明确的离散候选和预算内，根据已完成结果选择下一组参数；支持自适应邻域搜索或小空间网格搜索 |
 | 平台执行 | Codex 修改 UI 参数，核验运行时实际生效，等待健康后预热并使用平台内置工具压测 |
 | 结果反馈 | 保留每轮结果与证据，比较目标／约束和 Pareto 候选，决定继续、复测、回退或停止 |
-| 验证与收尾 | 冻结候选后测容量与稳定性，交付实际运行配置、基线收益、取舍和回滚来源 |
+| 容量细化与收尾 | 冻结候选，按业务场景粗扫并发，再在转折区间逐次测中点、复测邻点并做持续验证，交付配置、容量范围及取舍 |
 
 没有延迟阈值也能搜索。明确单一目标时优化该目标；未指定优先级时比较吞吐与延迟的非支配候选，不凭空构造“综合最优”。不同业务场景分别比较，不能无说明地把多场景混为一个分数。
+
+长上下文业务覆盖多个长输入档并搭配业务需要的长输出；4K／8K／16K／32K 只是可调整示例，不是固定矩阵。短输入长输出可用于诊断或有依据的业务测试，不能因为输出吞吐更高而取代真实主场景。设置的输出上限与实际 OSL 分开记录。
+
+粗扫 32 并发优于 64 时继续测 48 等中点，不能直接认定 32 最优。吞吐峰值采用保留未测区间的中点细化；明确 SLO 且可行性边界无矛盾时才做二分判界。详细步骤与停止条件见[并发细化](references/capacity-search.md)。
 
 ## 本地工具
 
@@ -58,6 +62,14 @@ python scripts/make_plan.py profile.json --mode capacity --output capacity-plan.
 python scripts/make_plan.py profile.json --mode tune --strategy one-factor --output tuning-plan.json
 python scripts/analyze_results.py results.json --output-dir analysis
 ```
+
+粗扫结果按冻结配置与场景归组后，使用 `assets/capacity-search.example.json` 填写细化配置，并逐次反馈平台结果：
+
+```bash
+python scripts/refine_capacity.py capacity-search.json scenario-results.json --output next-001.json
+```
+
+该建议器不执行测试；下一点、缺少的重复轮次、已测最佳／Pareto 候选、未测区间及停止原因用于驱动 Agent 的平台 UI 操作。总请求、时长、故障恢复和用户暂停继续遵守原有流程。
 
 `make_plan.py` 的静态两参数计划与 `autotune.py` 的反馈搜索用途不同。`analyze_results.py` 接受[规范化结果](references/data-contract.md)，输出 `summary.json`、`summary.md` 和吞吐／TTFT／TPOT 三张 SVG；其原有“完整三项 SLO 后推荐”的分析规则不限制自动调优控制器使用部分约束或无约束搜索。分位数保留每轮数值，不能把多个 p99 平均成总体 p99。
 

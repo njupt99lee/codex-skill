@@ -40,6 +40,7 @@
   "metadata": {
     "example_only": true,
     "instructions": "All example values are placeholders, not recommended model settings. For real use, verify the platform target/parameters/workload, replace evidence and fingerprints, and explicitly set mode to measured. This file itself starts no tests.",
-    "probe": "Record the fixed client concurrency, actual workload/data revision, tokenizer/template, cache handling, sampling and output policy; no model or card count is assumed."
+    "probe": "Select a representative business input/output combination before tuning; record its source, fixed client concurrency, workload/data revision, tokenizer/template, cache handling, sampling and achieved lengths. Do not choose short input just to maximize output token throughput; no model or card count is assumed.",
+    "capacity_validation": "After freezing the candidate, validate the target input/output scenarios, coarse-scan concurrency and refine transition intervals using references/capacity-search.md. Input lengths such as 4K/8K/16K/32K with long outputs are examples to adapt, not an exhaustive mandatory matrix."
   }
 }

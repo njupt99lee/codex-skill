@@ -12,7 +12,7 @@
 | `baseline_parameters` | 原始部署参数，至少含正整数 `max_num_seqs`、`max_num_batched_tokens`、`max_model_len`；其余参数静态保留 |
 | `parameter_candidates` | 仅支持上述两项调度参数的正整数离散候选；不包含 `max_model_len` 搜索 |
 | `scenarios` | 唯一 `id`、目标 `input_tokens/output_tokens`、`cache_state`、`dataset_id`、`ignore_eos` |
-| `concurrency` | 固定参数容量测试的并发档位 |
+| `concurrency` | 固定参数容量测试的初始粗扫并发档位；不代表完整搜索或最终容量 |
 | `tuning_probe_concurrency` | 参数搜索时保持一致的探测并发档位 |
 | `repetitions` | 每配置／场景／并发的重复轮数，默认 3 |
 | `minimum_requests`, `requests_per_concurrency` | 请求数取二者推得的最大值，默认 `max(50, 10×C)` |
@@ -23,6 +23,8 @@
 `capacity` 只使用 baseline；`tune/one-factor` 为 baseline 加单变量候选；`tune/grid` 为 baseline 加候选笛卡尔积。并发档位去重后升序排列，候选参数按输入顺序去重；超过预算、非法数值或目标输入＋输出大于上下文上限会被拒绝。脚本不要求输入长度小于 token 调度预算，也不要求客户端并发小于序列上限。
 
 输出保留完整 profile、参数组合、每轮目标、请求数与工作负载指纹，状态均为 `planned`，没有测量值。`configuration_id` 是参数摘要，`workload_fingerprint` 是负载说明的摘要；它们不替代真实部署日志。模型修订、资源、引擎、代理、采样等变动时，分析阶段应建立新的完整比较指纹。
+
+场景长度依据、主场景／边界／诊断角色及输出停止条件应随 profile 或任务证据保存。示例长输入／长输出组合只用于生成探索性计划，不能当作实际业务分布。冻结配置完成粗扫后，使用 [capacity-search.md](capacity-search.md) 与 `refine_capacity.py` 继续并发细化，不用静态清单的最高成绩冒充完整搜索。
 
 ## 结果输入
 
@@ -56,6 +58,8 @@
 失败／跳过运行仍保留通用识别字段；没有测量结果的字段省略，不能补零。一次压测完成但其中有请求失败，仍可记 completed，并如实填写请求失败数；部署失败、压测中断且无法取得完整计数应记 failed。
 
 当前助手只分析固定并发结果。开放到达率测试、按任务统计的 Agent goodput 或多目标 Pareto 表可以保留在报告中，但不要伪造 concurrency 字段强行导入。
+
+`refine_capacity.py` 复用这里的结果格式，只处理指定的一个冻结配置／场景／指纹、`platform-ui` 来源及单一 measurement_kind。并发细化时 workload_fingerprint 固定输入输出、缓存等条件，但将变化的客户端并发单列在 concurrency；不要直接复用包含固定探测并发的 autotune study 指纹。原始与规范化结果都需保留，细化脚本不会把结果转换为新的实测数据。
 
 ## 从平台或上游转换
 
