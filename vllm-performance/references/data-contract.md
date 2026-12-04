@@ -14,7 +14,7 @@
 | `scenarios` | 唯一 `id`、目标 `input_tokens/output_tokens`、`cache_state`、`dataset_id`、`ignore_eos` |
 | `concurrency` | 固定参数容量测试的初始粗扫并发档位；不代表完整搜索或最终容量 |
 | `tuning_probe_concurrency` | 参数搜索时保持一致的探测并发档位 |
-| `repetitions` | 每配置／场景／并发的重复轮数，默认 3 |
+| `repetitions` | 每配置／场景／并发正式轮数，默认1；额外异常复测先询问用户 |
 | `minimum_requests`, `requests_per_concurrency` | 请求数取二者推得的最大值，默认 `max(50, 10×C)` |
 | `warmup_requests` | 每次运行的预热请求数下限，默认 10；平台中仍需核验是否稳定 |
 | `max_configurations`, `max_runs`, `max_total_requests` | 配置数、运行数和正式＋预热请求总预算，默认 16／120／100000 |
@@ -53,7 +53,7 @@
 | `actual_input_tokens_mean`, `actual_output_tokens_mean` | 可选，成功请求的实际平均长度，缺失写 null |
 | `itl_p99_ms`, `e2e_p99_ms` | 可选；记录原工具确切统计含义，缺失写 null |
 
-可以附加 `provenance`、平台配置、资源摘要、原始文件路径、统计口径和失败原因。额外字段保留，但不会自动参与分组，所以必须把影响可比性的内容纳入指纹。不要把 API key、账户凭据或完整业务提示词放入可分享结果。
+可以附加 `provenance`、平台配置、[telemetry资源条目](platform-and-hardware.md)、`anomalies`、原始路径、统计口径和失败原因。额外字段保留，但不会自动参与分组，所以把影响可比性的内容纳入指纹。资源缺失写null及原因，不补0；不把不同设备的即时快照拼成整轮峰值。不要把凭据或完整业务提示词放入可分享结果。
 
 失败／跳过运行仍保留通用识别字段；没有测量结果的字段省略，不能补零。一次压测完成但其中有请求失败，仍可记 completed，并如实填写请求失败数；部署失败、压测中断且无法取得完整计数应记 failed。
 
@@ -77,6 +77,8 @@
 
 吞吐输出每组 mean／median／min／max；各轮 p50／p99 单独保留，并报告跨轮范围，不计算伪总体分位数。请求失败率按 completed 轮次请求数合并，failed／skipped 运行另外展示并阻止该组成为合格候选。
 
-只有三项 SLO 均给出、完成重复数达到 `--min-repeats`（默认3）、每轮都符合阈值、没有失败或跳过运行且为 measured，组才可能 eligible。随后仅在同场景／指纹／来源内比较平均输出吞吐，选择已测候选。它不检查业务正确率、持续运行时长或完整 E2E SLO，不能作为自动上线批准。
+只有三项SLO均给出、完成数达到 `--min-repeats`（默认1）、每轮符合阈值、没有失败或跳过且为measured，组才可能eligible。这是分析器原有的完整SLO筛选，不替代控制器对部分约束或场景指标的处理。随后仅在同场景／指纹／来源内比较输出吞吐。单轮eligible仍只是单轮符合，不检查业务正确率、持续时间或完整E2E SLO，不是上线批准。
+
+结果提供 `evidence_status`（single_run_exploratory／repeated_observations／no_completed_runs）和 `repeat_variance_status`（no_repeat_variance／observed_repeat_range）。只有一轮时没有跨轮波动证据；多轮范围也不自动等于置信区间。并发建议器的 `needs_user_retest_decision` 表示要先向用户报告异常或不确定性并询问是否复测，而不是执行重复任务的授权。
 
 `summary.json` 保存可复核分组，`summary.md` 用中文解释，三张 SVG 绘制每配置／场景／轮次的独立曲线。默认拒绝写入非空输出目录；显式 `--overwrite` 只替换上述五个文件，不删除目录中的其他材料。

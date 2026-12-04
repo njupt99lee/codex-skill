@@ -31,7 +31,7 @@
 
 卡级已用显存包括权重、缓存池、计算／通信缓冲、图捕获和其他进程等；缓存指标通常是缓存池内已用块的比例。两者分母不同。核实平台字段映射后再使用，不能用“卡容量×cache百分比”估计 KV 字节。
 
-至少希望取得：
+每轮应采集下列证据；平台不可见时保留缺项及原因，不能用0代替。资源与业务性能必须使用对齐的正式测试窗口，预热单列：
 
 | 类别 | 指标与限制 |
 |---|---|
@@ -42,6 +42,25 @@
 
 连续曲线应和请求时间对齐，记录实际采样周期。孤立截图只能证明那个时刻的状态，不能代表均值、峰值，也不能证明全程缓存没有满。
 
+## 资源条目与统计口径
+
+每个 `observation.telemetry` 条目包含：`metric`、`value`、`unit`、`scope`、`aggregation`、`source=platform-ui`、`evidence`。有值时另外记录ISO时间 `window_start`／`window_end` 和 `sample_count`（平台未知时null）。没有数据时 `value=null` 并写 `unavailable_reason`，不猜测数值。保留实际平台字段名/版本映射；NPU芯片忙碌率、AI Core利用率等不能不加说明地互换。
+
+| 规范化metric | 单位与scope | 本轮采集重点 |
+|---|---|---|
+| `device_memory_used_bytes` | bytes，逐设备如`device:0` | 已用物理内存的均值/峰值，另记录总容量或余量；包括权重、缓存池和其他分配，不等于KV实际使用 |
+| `device_utilization_pct` | percent，逐设备 | 均值、峰值、低谷及卡间不均；核实平台实际利用率定义 |
+| `kv_cache_usage_ratio` | ratio 0–1，注明engine/worker/instance | 本轮池内占用均值/峰值、池容量、抢占/重算；不能当作卡级内存占比 |
+| `prefix_cache_hit_ratio` | ratio 0–1，注明实例及计数范围 | 同窗口前缀查询与命中增量之比，保留原计数、单位与缓存冷热状态 |
+
+`aggregation` 使用 `instant`、`mean`、`peak` 或 `interval_ratio`。单次即时截图只能标instant。平台明确给出窗口均值/峰值但采样数未知时，sample_count=null并保留窗口证据；不能把一条即时采样改标为mean/peak。设备利用率pct使用0–100，ratio使用0–1，二者不混用。逐卡条目应覆盖本次实际分配的全部卡；控制器校验条目，Agent负责核对覆盖范围。
+
+当前vLLM的 `kv_cache_usage_perc` 使用KV块数占比，早期版本曾使用 `gpu_cache_usage_perc` 名称；按实际引擎与平台映射取数，不靠名字猜含义。[vLLM指标定义](https://docs.vllm.ai/en/latest/design/metrics/)
+
+前缀命中率使用同一正式窗口内 `Δhits/Δqueries`。跨实例聚合应在单位、scope兼容且没有重复计数时用 `ΣΔhits/ΣΔqueries`，不能平均各卡/各轮百分比。分母为0则不可计算；计数器重置/实例重启需分段或标为不可比，不取负增量、不用生命周期累计比率代替本轮。不同版本可能计token或block，须核实；命中率高不证明业务性能最好，不能通过重复提示词造出不代表业务的高命中。[当前前缀缓存指标](https://docs.vllm.ai/en/latest/design/metrics/#prefix-cache-metrics)、[v0.8.5口径](https://docs.vllm.ai/en/v0.8.5/design/v1/metrics.html#prefix-cache-metrics)
+
+这里“缓存命中率”通常指前缀缓存复用，不是所有解码KV读写的统一命中率。混合架构或后端只暴露其他缓存指标时写清真实含义，不强行映射。
+
 对混合注意力、滑动窗口、GQA、Mamba／状态空间或其他混合缓存，不能直接套用纯 Dense 模型的简单 KV token 公式。优先使用平台启动日志中实际缓存容量和运行时说明。
 
 ## 判断瓶颈时采用证据组合
@@ -51,6 +70,10 @@
 - TPOT 增大而吞吐趋平：可能涉及批量、带宽、计算、通信或长预填充干扰，需要进一步拆分。
 - 设备利用率高：说明忙碌，不能单独证明算力饱和或已达到硬件极限。
 - 设备空闲而吞吐低：同时检查客户端、代理、网络和调度；不要先换模型参数。
+
+每次选择下一候选时说明“业务指标变化→同窗口资源/调度证据→瓶颈假设→本次参数如何验证”。例如KV占用高且抢占增加，可以比较较小的max-num-seqs与当前值；TTFT增加且waiting增长则结合预填充/排队判断token预算。只有物理内存高或NPU忙碌不能直接推出调哪个参数。监控缺失时降低诊断结论的确定性，不能宣布已达到设备极限。
+
+资源值默认是诊断信息，不自动加入“越高越好/越低越好”的目标。若用户明确资源上限或效率目标，记录聚合方法、阈值来源与业务代价，再加入控制器的flat metrics及constraints/objectives。异常资源现象按[单轮与复测规则](task-setup.md)先报告再询问；正常高占用不自动触发复测。
 
 ## 公开仓库的数据边界
 

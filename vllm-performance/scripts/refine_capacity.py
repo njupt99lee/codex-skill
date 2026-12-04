@@ -42,7 +42,7 @@ def validate_config(raw):
         raise ValidationError("measurement_kind must be measured or synthetic")
     if config.get("mode") not in ("pareto", "throughput", "slo_boundary"):
         raise ValidationError("mode must be pareto, throughput or slo_boundary")
-    config.setdefault("min_repeats", 3)
+    config.setdefault("min_repeats", 1)
     config.setdefault("resolution", 1)
     for name in ("lower_concurrency", "upper_concurrency", "min_repeats", "resolution", "max_new_points"):
         _contract.number(config.get(name), name, integer=True, positive=True)
@@ -102,6 +102,9 @@ def summarize_point(concurrency, indexed_runs, config, incomplete):
             usable.append(run)
     point = {"concurrency": concurrency, "runs": [run for _, run in members],
              "completed_repeats": len(usable), "review_reasons": issues,
+             "evidence_status": ("single_run_exploratory" if len(usable) == 1 else
+                                 "repeated_observations" if usable else "no_completed_runs"),
+             "repeat_variance_status": "observed_repeat_range" if len(usable) > 1 else "no_repeat_variance",
              "constraint_status": "not_requested", "output_tokens_per_s": None}
     throughput = [run["output_tokens_per_s"] for run in usable]
     if throughput:
@@ -131,7 +134,8 @@ def summarize_point(concurrency, indexed_runs, config, incomplete):
 
 def observation(point):
     return {name: copy.deepcopy(point[name]) for name in
-            ("concurrency", "output_tokens_per_s", "ttft_p99_ms", "tpot_p99_ms", "failure_rate", "constraint_status")}
+            ("concurrency", "output_tokens_per_s", "ttft_p99_ms", "tpot_p99_ms", "failure_rate", "constraint_status",
+             "evidence_status", "repeat_variance_status")}
 
 
 def frontier(points):
@@ -187,11 +191,12 @@ def suggest_next(config, results):
         for point in contenders:
             index = tested.index(point["concurrency"])
             verification.update(tested[max(0, index - 1):index + 2])
-    # Range overlap is a conservative retest signal, not a significance test.
+    # Range overlap signals uncertainty for the user's retest decision, not a significance test.
     best = mean_leader if not ranking_uncertain else None
     verification_note = (
-        "Before final selection, append independent platform-UI verification runs at the contenders "
-        "and their listed tested neighbors; preserve earlier evidence and report unresolved ties. "
+        "Report the uncertainty and ask the user whether to append independent platform-UI verification runs "
+        "at the contenders and their listed tested neighbors. Do not schedule or run these retests without "
+        "the user's answer; preserve earlier evidence and report unresolved ties. "
         "Overlapping observed ranges do not establish a unique throughput winner."
         if ranking_uncertain else None)
     passes = [point["concurrency"] for point in points if point["constraint_status"] == "pass"]
@@ -205,6 +210,7 @@ def suggest_next(config, results):
               "mean_leader": observation(mean_leader) if mean_leader else None,
               "throughput_contenders": [observation(point) for point in contenders],
               "ranking_uncertain": ranking_uncertain, "verification_concurrency": sorted(verification),
+              "needs_user_retest_decision": ranking_uncertain,
               "verification_note": verification_note,
               "boundaries": {"highest_observed_pass": max(passes) if passes else None,
                              "lowest_observed_fail": min(failures) if failures else None},
@@ -212,9 +218,13 @@ def suggest_next(config, results):
               "limitations": ["Observed points within the supplied interval only; no global capacity or optimum claim.",
                               "Per-run p99 values and their ranges are not a pooled p99.",
                               "The frontier uses point estimates; it does not establish statistical significance.",
+                              "A single run is exploratory (single_run_exploratory / no_repeat_variance); meeting min_repeats or constraints does not establish statistical stability.",
                               "No constraints means no business SLO acceptance; synthetic records are examples only."]}
 
     def finish(status, reason, message):
+        if status == "review":
+            report["needs_user_retest_decision"] = True
+            message += " Report the anomaly and ask the user whether to retest; do not schedule or run repeat tests without the user's answer."
         if verification_note:
             message += " " + verification_note
         report.update(status=status, reason=reason, message=message)

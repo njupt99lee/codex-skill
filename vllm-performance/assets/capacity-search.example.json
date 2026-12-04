@@ -7,7 +7,7 @@
   "mode": "pareto",
   "lower_concurrency": 32,
   "upper_concurrency": 64,
-  "min_repeats": 3,
+  "min_repeats": 1,
   "resolution": 1,
   "max_new_points": 8,
   "constraints": {

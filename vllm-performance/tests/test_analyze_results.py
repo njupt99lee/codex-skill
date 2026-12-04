@@ -40,6 +40,21 @@ def analyze(runs, slo=SLO, min_repeats=3):
 
 
 class SummaryTests(unittest.TestCase):
+    def test_default_single_run_is_exploratory_without_repeat_variance(self):
+        summary = analysis.analyze_results([run_record()], SLO)
+        self.assertEqual(summary["min_repeats"], 1)
+        group = summary["groups"][0]
+        self.assertTrue(group["eligible"])
+        self.assertEqual(group.get("evidence_status"), "single_run_exploratory")
+        self.assertEqual(group.get("repeat_variance_status"), "no_repeat_variance")
+        self.assertEqual(summary["selected_candidates"][0].get("evidence_status"), "single_run_exploratory")
+        self.assertEqual(summary["selected_candidates"][0].get("repeat_variance_status"), "no_repeat_variance")
+
+    def test_explicit_minimum_repeats_is_preserved(self):
+        summary = analysis.analyze_results([run_record()], SLO, min_repeats=3)
+        self.assertEqual(summary["selected_candidates"], [])
+        self.assertIn("insufficient_completed_repeats", summary["groups"][0]["eligibility_reasons"])
+
     def test_selects_highest_mean_only_after_each_repetition_passes(self):
         runs = repetitions("low", concurrency=1, output_tokens_per_s=400)
         runs += repetitions("high", concurrency=8, output_tokens_per_s=800)
@@ -271,6 +286,14 @@ class CliTests(unittest.TestCase):
         self.input.write_text(raw if raw is not None else json.dumps({"schema_version": 1, "runs": runs or repetitions()}), encoding="utf-8")
         return subprocess.run([sys.executable, str(SCRIPT), str(self.input), "--output-dir", str(self.output), *extra],
                               capture_output=True, text=True, encoding="utf-8", check=False)
+
+    def test_cli_defaults_to_single_exploratory_run(self):
+        result = self.invoke(runs=[run_record()], extra=("--max-ttft-p99-ms", "200", "--max-tpot-p99-ms", "30", "--max-failure-rate", "0.05"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        report = json.loads((self.output / "summary.json").read_text(encoding="utf-8"))
+        self.assertEqual(report["min_repeats"], 1)
+        self.assertEqual(report["selected_candidates"][0].get("evidence_status"), "single_run_exploratory")
+        self.assertIn("no_repeat_variance", (self.output / "summary.md").read_text(encoding="utf-8"))
 
     def test_cli_writes_five_outputs_and_full_slo_selects_candidate(self):
         result = self.invoke(extra=("--max-ttft-p99-ms", "200", "--max-tpot-p99-ms", "30", "--max-failure-rate", "0.05"))

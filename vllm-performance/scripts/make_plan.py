@@ -19,7 +19,7 @@ import sys
 
 TUNABLE_PARAMETERS = ("max_num_seqs", "max_num_batched_tokens")
 DEFAULTS = {
-    "repetitions": 3,
+    "repetitions": 1,
     "minimum_requests": 50,
     "requests_per_concurrency": 10,
     "warmup_requests": 10,

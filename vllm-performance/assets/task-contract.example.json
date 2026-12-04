@@ -1,0 +1,43 @@
+{
+  "schema_version": 1,
+  "status": "draft",
+  "confirmation_ref": null,
+  "scenario": {
+    "type": null,
+    "task_description": null,
+    "validation_scope": null,
+    "primary_objectives": [],
+    "business_constraints": {},
+    "quality_measurement": null
+  },
+  "workloads": [
+    {
+      "id": "replace-with-selected-business-workload",
+      "role": "primary",
+      "input_tokens": null,
+      "output_tokens": null,
+      "length_source": null,
+      "dataset_ref": null,
+      "output_policy": null,
+      "cache_state": null
+    }
+  ],
+  "baseline": {
+    "origin": null,
+    "configuration_evidence": null,
+    "measurement_evidence": [],
+    "comparability_status": "unverified"
+  },
+  "measurement": {
+    "repetitions": 1,
+    "retest_policy": "ask_user_after_reporting_anomalies",
+    "additional_validation": "only_if_in_task_scope"
+  },
+  "telemetry_requirements": [
+    "device_memory_used_bytes",
+    "device_utilization_pct",
+    "kv_cache_usage_ratio",
+    "prefix_cache_hit_ratio"
+  ],
+  "instructions": "Planning record only, not executable controller config. Before platform testing, reuse explicit user choices or ask for missing scenario, ISL/OSL combinations, objectives and baseline source. Record genuine confirmation; do not mark confirmed or invent business defaults from this example. Metrics unavailable in the platform must retain a reason."
+}

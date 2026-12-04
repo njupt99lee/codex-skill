@@ -21,7 +21,7 @@
   ],
   "concurrency": [1, 2, 4, 8, 16, 32],
   "tuning_probe_concurrency": [8],
-  "repetitions": 3,
+  "repetitions": 1,
   "minimum_requests": 50,
   "requests_per_concurrency": 10,
   "warmup_requests": 10,
@@ -31,6 +31,8 @@
   "slo": {"ttft_p99_ms": null, "tpot_p99_ms": null, "max_failure_rate": null},
   "metadata": {
     "example_only": true,
+    "task_contract_ref": "replace-with-confirmed-task-contract.json",
+    "retest_policy": "One formal run per point; report anomalies and ask the user before repeating. Examples do not replace selecting the business scenario and ISL/OSL first.",
     "workload_selection": "Exploratory long-input/output examples, not a required matrix or measured business distribution. Replace combinations using actual tasks, joint ISL/OSL distributions, context limit and budget. Add or remove lengths as needed; diagnostic short-input/long-output tests cannot replace business workloads.",
     "output_policy": "ignore_eos=true is a controlled fixed-length probe, not real business replay. For replay use actual stopping conditions and record achieved ISL/OSL.",
     "capacity_search": "This list is coarse scanning only. Freeze parameters, then use references/capacity-search.md and refine_capacity.py to refine transition intervals. No business SLO is assumed."

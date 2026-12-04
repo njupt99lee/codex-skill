@@ -40,8 +40,19 @@ def profile():
 
 
 class PlanTests(unittest.TestCase):
+    def test_omitted_repetitions_schedule_each_point_once(self):
+        data = profile()
+        for mode, expected_runs in (("capacity", 2), ("tune", 3)):
+            with self.subTest(mode=mode):
+                plan = make_plan.build_plan(data, mode)
+                self.assertEqual(plan["summary"]["runs"], expected_runs)
+                self.assertEqual({run["repetition"] for run in plan["runs"]}, {1})
+                self.assertEqual(plan["effective_settings"]["repetitions"], 1)
+                self.assertNotIn("repetitions", plan["profile"])
+
     def test_capacity_freezes_baseline_and_uses_capacity_concurrency(self):
         data = profile()
+        data["repetitions"] = 3
         plan = make_plan.build_plan(data, "capacity", "grid")
         self.assertEqual(len(plan["configurations"]), 1)
         self.assertEqual(plan["configurations"][0]["parameters"], data["baseline_parameters"])
@@ -55,6 +66,7 @@ class PlanTests(unittest.TestCase):
 
     def test_one_factor_never_changes_both_parameters(self):
         data = profile()
+        data["repetitions"] = 3
         plan = make_plan.build_plan(data, "tune")
         self.assertEqual(len(plan["configurations"]), 3)
         for config in plan["configurations"]:
@@ -68,6 +80,7 @@ class PlanTests(unittest.TestCase):
 
     def test_grid_cartesian_product_plus_missing_baseline(self):
         data = profile()
+        data["repetitions"] = 3
         data["parameter_candidates"] = {"max_num_seqs": [8, 16], "max_num_batched_tokens": [256, 512]}
         plan = make_plan.build_plan(data, "tune", "grid")
         pairs = {(c["parameters"]["max_num_seqs"], c["parameters"]["max_num_batched_tokens"])
@@ -77,6 +90,7 @@ class PlanTests(unittest.TestCase):
 
     def test_duplicate_candidates_and_concurrency_are_deduplicated(self):
         data = profile()
+        data["repetitions"] = 3
         data["parameter_candidates"]["max_num_seqs"] = [4, 4, 8, 8]
         data["concurrency"] = [1, 1, 16, 16]
         data["tuning_probe_concurrency"] = [2, 2]
@@ -93,6 +107,7 @@ class PlanTests(unittest.TestCase):
 
     def test_capacity_and_tuning_runs_increase_concurrency_after_deduplication(self):
         data = profile()
+        data["repetitions"] = 3
         data["concurrency"] = [32, 1, 8, 32, 1]
         data["tuning_probe_concurrency"] = [32, 1, 8, 8, 32]
         data["scenarios"].append({**data["scenarios"][0], "id": "second"})
@@ -123,6 +138,7 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(make_plan.build_plan(data, "capacity")["summary"]["configurations"], 1)
         data = profile()
         data["scenarios"].append({**data["scenarios"][0], "id": "second"})
+        data["repetitions"] = 3
         data["tuning_probe_concurrency"] = [2, 4]
         data["max_runs"] = 35
         with self.assertRaisesRegex(make_plan.ValidationError, "36 > max_runs=35"):
@@ -130,6 +146,7 @@ class PlanTests(unittest.TestCase):
 
     def test_request_budget_includes_warmup_and_is_checked_before_generation(self):
         data = profile()
+        data["repetitions"] = 3
         data["max_total_requests"] = 689
         with self.assertRaisesRegex(make_plan.ValidationError, "including warmup"):
             make_plan.build_plan(data)
@@ -138,6 +155,7 @@ class PlanTests(unittest.TestCase):
 
     def test_over_context_rejected_for_both_modes(self):
         data = profile()
+        data["repetitions"] = 3
         data["scenarios"][0]["output_tokens"] = 1549
         for mode in ("capacity", "tune"):
             with self.subTest(mode=mode), self.assertRaisesRegex(make_plan.ValidationError, "max_model_len"):
@@ -196,6 +214,7 @@ class PlanTests(unittest.TestCase):
 
     def test_fingerprint_shared_across_configurations_concurrency_and_repeats(self):
         data = profile()
+        data["repetitions"] = 3
         data["tuning_probe_concurrency"] = [1, 16]
         plan = make_plan.build_plan(data, "tune", "grid")
         self.assertEqual(len({r["workload_fingerprint"] for r in plan["runs"]}), 1)
@@ -248,7 +267,9 @@ class PlanTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             source = Path(directory) / "profile.json"
             output = Path(directory) / "plan.json"
-            source.write_text(json.dumps(profile(), ensure_ascii=False), encoding="utf-8")
+            data = profile()
+            data["repetitions"] = 3
+            source.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
             original = source.read_bytes()
             stdout = io.StringIO()
             with contextlib.redirect_stdout(stdout):

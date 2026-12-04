@@ -60,8 +60,32 @@ class RefinementTests(unittest.TestCase):
     def suggest(self, runs, **changes):
         return self.refine.suggest_next(config(**changes), results(runs))
 
+    def test_default_single_run_continues_new_points_without_claiming_repeat_variance(self):
+        self.assertEqual(self.suggest([])["next_test"]["repetitions"], [1])
+        report = self.suggest(point(32, 1) + point(64, 1, output_tokens_per_s=1200), mode="throughput")
+        self.assertEqual(report["next_test"]["concurrency"], 48)
+        self.assertEqual(report["next_test"]["repetitions"], [1])
+        self.assertEqual(report["config"]["min_repeats"], 1)
+        self.assertFalse(report.get("needs_user_retest_decision"))
+        for observation in report["points"] + report["frontier"] + [report["best_observed"]]:
+            self.assertEqual(observation.get("evidence_status"), "single_run_exploratory")
+            self.assertEqual(observation.get("repeat_variance_status"), "no_repeat_variance")
+
+    def test_single_run_overlap_requests_user_decision_but_only_schedules_new_point(self):
+        report = self.suggest(point(32, 1) + point(64, 1), mode="throughput")
+        self.assertTrue(report.get("needs_user_retest_decision"))
+        self.assertIsNone(report["best_observed"])
+        self.assertEqual(report["next_test"]["concurrency"], 48)
+        self.assertEqual(report["next_test"]["repetitions"], [1])
+
+    def test_review_requires_user_retest_decision_without_scheduling_repeats(self):
+        report = self.suggest(point(32, 1) + point(64, 1, status="failed"))
+        self.assertEqual(report["status"], "review")
+        self.assertTrue(report.get("needs_user_retest_decision"))
+        self.assertIsNone(report["next_test"])
+
     def test_first_midpoint_is_48_and_context_is_preserved(self):
-        report = self.suggest(point(32) + point(64))
+        report = self.suggest(point(32) + point(64), min_repeats=3)
         self.assertEqual(report["status"], "suggest")
         self.assertEqual(report["next_test"]["concurrency"], 48)
         self.assertEqual(report["next_test"]["repetitions"], [1, 2, 3])
@@ -71,17 +95,17 @@ class RefinementTests(unittest.TestCase):
 
     def test_missing_boundaries_and_repeats_precede_new_points(self):
         self.assertEqual(self.suggest([])["next_test"]["concurrency"], 32)
-        report = self.suggest(point(32, 1) + point(64))
+        report = self.suggest(point(32, 1) + point(64), min_repeats=3)
         self.assertEqual(report["next_test"]["concurrency"], 32)
         self.assertEqual(report["next_test"]["repetitions"], [2, 3])
-        report = self.suggest(point(32) + point(48, 1) + point(64), max_new_points=1)
+        report = self.suggest(point(32) + point(48, 1) + point(64), max_new_points=1, min_repeats=3)
         self.assertEqual(report["next_test"]["concurrency"], 48)
         self.assertEqual(report["next_test"]["repetitions"], [2, 3])
 
     def test_repeat_suggestions_fill_unused_numbers(self):
         low = point(32)
         del low[1]
-        self.assertEqual(self.suggest(low + point(64))["next_test"]["repetitions"], [2])
+        self.assertEqual(self.suggest(low + point(64), min_repeats=3)["next_test"]["repetitions"], [2])
 
     def test_failed_skipped_and_incomplete_records_require_review_without_zero_fill(self):
         bad_records = [point(48, 1, status="failed")[0], point(48, 1, status="skipped")[0]]
@@ -129,6 +153,7 @@ class RefinementTests(unittest.TestCase):
                               mode="slo_boundary", constraints={"max_ttft_p99_ms": 200})
         self.assertEqual(report["status"], "review")
         self.assertEqual(report["reason"], "non_monotonic_constraints")
+        self.assertTrue(report.get("needs_user_retest_decision"))
         self.assertIsNone(report["next_test"])
 
     def test_all_pass_or_all_fail_do_not_invent_capacity_limit(self):
@@ -170,10 +195,11 @@ class RefinementTests(unittest.TestCase):
         self.assertEqual(report["mean_leader"]["concurrency"], 64)
         self.assertEqual([p["concurrency"] for p in report["throughput_contenders"]], [32, 64])
         self.assertEqual(report["verification_concurrency"], [32, 64])
+        self.assertTrue(report.get("needs_user_retest_decision"))
         self.assertEqual(report["status"], "suggest")
         self.assertEqual(report["next_test"]["concurrency"], 48)
 
-    def test_budget_stop_preserves_uncertainty_and_requests_contenders_and_neighbor_retests(self):
+    def test_budget_stop_preserves_uncertainty_for_user_retest_decision(self):
         runs = point(32) + point(64)
         for run, throughput in zip(runs, (990, 1000, 1010, 900, 1000, 1110)):
             run["output_tokens_per_s"] = throughput
@@ -185,6 +211,8 @@ class RefinementTests(unittest.TestCase):
         self.assertTrue(report["ranking_uncertain"])
         self.assertEqual([p["concurrency"] for p in report["throughput_contenders"]], [32, 64])
         self.assertEqual(report["verification_concurrency"], [32, 48, 64])
+        self.assertTrue(report.get("needs_user_retest_decision"))
+        self.assertIsNone(report["next_test"])
         self.assertIn("independent", report["verification_note"])
         self.assertIn(report["verification_note"], report["message"])
 
@@ -280,7 +308,9 @@ class CliTests(unittest.TestCase):
             command = [sys.executable, str(SCRIPT), str(search), str(observed), "--output", str(output)]
             run = subprocess.run(command, capture_output=True, text=True, check=False)
             self.assertEqual(run.returncode, 0, run.stderr)
-            self.assertEqual(json.loads(output.read_text(encoding="utf-8"))["next_test"]["concurrency"], 48)
+            report = json.loads(output.read_text(encoding="utf-8"))
+            self.assertEqual(report["next_test"]["concurrency"], 48)
+            self.assertEqual(report["next_test"]["repetitions"], [1])
             before = output.read_bytes()
             run = subprocess.run(command, capture_output=True, text=True, check=False)
             self.assertNotEqual(run.returncode, 0)

@@ -144,7 +144,14 @@ def validate_config(source):
             number(value, "constraint " + key + "." + bound)
         if bounds.get("min", 0) > bounds.get("max", math.inf):
             raise ValidationError("constraint min cannot exceed max")
-    for key, default, minimum in (("repeats", 3, 1), ("requests_per_trial", 100, 1),
+    requirements = cfg.get("telemetry_requirements", [])
+    if not isinstance(requirements, list):
+        raise ValidationError("telemetry_requirements must be an array")
+    for metric in requirements:
+        nonempty(metric, "telemetry requirement")
+    if len(set(requirements)) != len(requirements):
+        raise ValidationError("telemetry_requirements must be unique")
+    for key, default, minimum in (("repeats", 1, 1), ("requests_per_trial", 100, 1),
                                   ("warmup_requests", 3, 0), ("patience", 0, 0)):
         cfg.setdefault(key, default)
         integer(cfg[key], key, minimum)
@@ -202,26 +209,97 @@ def _within(metrics, constraints):
                for key, bounds in constraints.items())
 
 
+def _validate_telemetry(observation, requirements):
+    entries = observation.get("telemetry", [])
+    if not isinstance(entries, list):
+        raise ValidationError("telemetry must be an array")
+    recorded = set()
+    for entry in entries:
+        object_value(entry, "telemetry entry")
+        metric = nonempty(entry.get("metric"), "telemetry.metric")
+        recorded.add(metric)
+        for key in ("unit", "scope", "evidence"):
+            nonempty(entry.get(key), "telemetry." + key)
+        expected_unit = {"device_memory_used_bytes": "bytes", "device_utilization_pct": "percent",
+                         "kv_cache_usage_ratio": "ratio", "prefix_cache_hit_ratio": "ratio"}.get(metric)
+        if expected_unit and entry["unit"] != expected_unit:
+            raise ValidationError("telemetry." + metric + " requires unit " + expected_unit)
+        if entry.get("source") != "platform-ui":
+            raise ValidationError("telemetry.source must be platform-ui")
+        if entry.get("aggregation") not in ("instant", "mean", "peak", "interval_ratio"):
+            raise ValidationError("telemetry.aggregation must be instant, mean, peak or interval_ratio")
+        if "value" not in entry:
+            raise ValidationError("telemetry.value must be explicit, including null when unavailable")
+        if entry["value"] is None:
+            nonempty(entry.get("unavailable_reason"), "telemetry.unavailable_reason")
+            continue
+        value = number(entry["value"], "telemetry.value")
+        if metric.endswith("_ratio") and value > 1:
+            raise ValidationError("telemetry ratio must be between 0 and 1")
+        if metric.endswith("_pct") and value > 100:
+            raise ValidationError("telemetry percentage must be between 0 and 100")
+        start, end = parse_time(entry.get("window_start")), parse_time(entry.get("window_end"))
+        if end < start:
+            raise ValidationError("telemetry window_end precedes window_start")
+        if "sample_count" not in entry:
+            raise ValidationError("telemetry.sample_count must be explicit, or null when the UI omits it")
+        count = entry["sample_count"]
+        if count is not None:
+            integer(count, "telemetry.sample_count")
+        if entry["aggregation"] != "instant" and (count == 1 or end == start):
+            raise ValidationError("a snapshot cannot be labeled a window aggregate")
+    if set(requirements) - recorded:
+        raise ValidationError("required telemetry missing; record null with an unavailable_reason")
+
+
+def _validate_anomalies(observation):
+    anomalies = observation.get("anomalies", [])
+    if not isinstance(anomalies, list):
+        raise ValidationError("anomalies must be an array")
+    for item in anomalies:
+        object_value(item, "anomaly")
+        for key in ("metric", "reason", "evidence"):
+            nonempty(item.get(key), "anomaly." + key)
+        for key in ("observed", "reference"):
+            if item.get(key) is not None:
+                number(item[key], "anomaly." + key, minimum=-math.inf)
+    return anomalies
+
+
 def groups(state):
     cfg, collected = state["config"], {}
     for trial in state["trials"]:
         group = collected.setdefault(trial["configuration_id"], {
             "configuration_id": trial["configuration_id"], "parameters": trial["parameters"],
             "trials": [], "completed": [], "failed_trials": [], "cancelled_trials": [],
+            "selection_observations": [], "selection_failed_trials": [],
+            "excluded_trials": [], "skip_configuration": False,
         })
         group["trials"].append(trial["trial_id"])
+        excluded = trial.get("selection_exclusion")
+        if excluded:
+            group["excluded_trials"].append({"trial_id": trial["trial_id"], "reason": excluded})
+            group["skip_configuration"] |= excluded in ("anomaly_pending", "anomaly_unverified")
         if trial["status"] == "completed":
             group["completed"].append(trial["observation"])
+            if not excluded:
+                group["selection_observations"].append(trial["observation"])
             if _metrics(trial["observation"])["failure_rate"] > cfg["max_trial_failure_rate"]:
                 group["failed_trials"].append(trial["trial_id"])
+                if not excluded:
+                    group["selection_failed_trials"].append(trial["trial_id"])
         elif trial["status"] == "failed":
             group["failed_trials"].append(trial["trial_id"])
+            if not excluded:
+                group["selection_failed_trials"].append(trial["trial_id"])
         elif trial["status"] == "cancelled":
             group["cancelled_trials"].append(trial["trial_id"])
     for group in collected.values():
-        observations = group["completed"]
-        eligible = len(observations) >= cfg["repeats"] and not group["failed_trials"]
+        observations = group["selection_observations"]
+        eligible = (len(observations) >= cfg["repeats"] and not group["selection_failed_trials"]
+                    and not group["skip_configuration"])
         group["selection_values"], group["per_repeat_metrics"] = {}, [_metrics(o) for o in observations]
+        group["per_repeat_telemetry"] = [copy.deepcopy(o.get("telemetry", [])) for o in observations]
         if observations:
             for goal in cfg["objectives"]:
                 values = [_metrics(o)[goal["metric"]] for o in observations]
@@ -232,7 +310,10 @@ def groups(state):
             eligible = eligible and all(_within(_metrics(o), cfg["constraints"]) and
                 _metrics(o)["failure_rate"] <= cfg["max_trial_failure_rate"] for o in observations)
         group["eligible"] = bool(eligible)
-        group["completed_repeats"] = len(observations)
+        group["completed_repeats"] = len(group["completed"])
+        group["valid_repeats"] = len(observations)
+        group["cross_run_variability_available"] = len(observations) > 1
+        group["evidence_level"] = "repeated_observations" if len(observations) > 1 else "single_run_exploratory"
     return list(collected.values())
 
 
@@ -254,12 +335,26 @@ def pareto_frontier(state):
 def _summary(state):
     frontier = pareto_frontier(state)
     public = [{k: copy.deepcopy(g[k]) for k in ("configuration_id", "parameters",
-              "completed_repeats", "selection_values", "per_repeat_metrics")} for g in frontier]
+              "completed_repeats", "valid_repeats", "selection_values", "per_repeat_metrics",
+              "per_repeat_telemetry", "excluded_trials", "evidence_level",
+              "cross_run_variability_available")} for g in frontier]
     return {
         "study_id": state["study_id"], "mode": state["config"]["mode"],
         "phase": state["phase"], "stop_reason": state["stop_reason"],
         "trials_allocated": len(state["trials"]), "charged_requests": state["charged_requests"],
         "pending_trial_id": state["pending_trial_id"], "candidates": public,
+        "pending_anomaly": copy.deepcopy(state.get("pending_anomaly")),
+        "telemetry_requirements": copy.deepcopy(state["config"].get("telemetry_requirements", [])),
+        "telemetry": [{"trial_id": t["trial_id"], "configuration_id": t["configuration_id"],
+                       "entries": copy.deepcopy(t["observation"].get("telemetry", []))}
+                      for t in state["trials"] if "observation" in t],
+        "excluded_trials": [{"trial_id": t["trial_id"], "configuration_id": t["configuration_id"],
+                             "reason": t["selection_exclusion"],
+                             "anomalies": copy.deepcopy(t["observation"].get("anomalies", []))}
+                            for t in state["trials"] if t.get("selection_exclusion")],
+        "evidence_level": ("single_run_exploratory" if state["config"]["repeats"] == 1
+                           else "repeated_observations_required"),
+        "cross_run_variability_available": any(g["cross_run_variability_available"] for g in frontier),
         "recommendation_kind": "single_tested_candidate" if len(public) == 1 else "pareto_candidates",
         "selection_rule": "max objectives: repeat arithmetic mean; min objectives: worst repeat; constraints: every repeat",
         "selection_status": ("simulation_only" if state["config"]["mode"] == "simulation" else
@@ -283,11 +378,13 @@ def _trial_action(state, trial):
         "workload_fingerprint": state["config"]["workload_fingerprint"],
         "requests": state["config"]["requests_per_trial"], "warmup_requests": state["config"]["warmup_requests"],
         "reason": trial["reason"],
+        "telemetry_requirements": copy.deepcopy(state["config"].get("telemetry_requirements", [])),
         "steps": ["核对当前目标和参数；中断恢复时先检查已有平台评测，勿重复提交",
                   "通过平台 UI 应用本 trial 参数（已有相同健康配置则复用）",
                   "等待健康就绪并核对实际生效参数，保存证据",
                   "通过平台内置工具预热及执行冻结的探测负载",
-                  "保存平台评测 ID、成功失败计数及指标，用 record 写回"],
+                  "保存平台评测 ID、成功失败计数、指标及注明窗口/来源的 telemetry；缺失写 null 和原因",
+                  "发现异常时写入 anomalies 并询问是否复测；未经用户明确答复不重复发压，用 record 写回"],
     }
 
 
@@ -295,7 +392,7 @@ def _stop(state, reason, now=None):
     state["phase"], state["stop_reason"] = "stopped", reason
     _event(state, "search_stopped", reason, now)
     return {"action": "stop", **_summary(state),
-            "next_step": "核对候选；独立容量/持续验证后通过平台 UI 留下候选或恢复基线，再 finalize。多目标取舍未确定时不擅自选择。"}
+            "next_step": "核对候选并完成本次已约定的容量/验证；额外复测先询问，未约定持续测试不自动加测。通过平台 UI 留下候选或恢复基线，再 finalize；validation 仅引用实际验证证据。多目标取舍未确定时不擅自选择。"}
 
 
 def _unseen_config(state):
@@ -306,7 +403,8 @@ def _unseen_config(state):
         return copy.deepcopy(baseline), "baseline_first"
     completed_groups = groups(state)
     for group in completed_groups:
-        if not group["failed_trials"] and group["completed_repeats"] < cfg["repeats"]:
+        if (not group["selection_failed_trials"] and not group["skip_configuration"]
+                and group["valid_repeats"] < cfg["repeats"]):
             return copy.deepcopy(group["parameters"]), "repeat_before_selection"
     keys = list(cfg["search_space"])
     if cfg["strategy"] == "grid":
@@ -337,6 +435,9 @@ def next_action(state, now=None):
     cfg = state["config"]
     phase = state["phase"]
     if phase == "paused":
+        if state.get("pending_anomaly") and state.get("resume_phase") != "rollback":
+            return {"action": "ask_retest_confirmation", **_summary(state),
+                    "requires": "询问用户是否仅复测该配置一次；resume 证据顶层须含 retest_decision 和真实 user_decision_ref"}
         return {"action": "paused", **_summary(state)}
     if phase == "rollback":
         return {"action": "rollback", "parameters": copy.deepcopy(cfg["baseline_parameters"]),
@@ -354,15 +455,18 @@ def next_action(state, now=None):
     elapsed = (parse_time(timestamp(now)) - parse_time(state["created_at"])).total_seconds()
     if elapsed >= cfg["budget"]["max_walltime_s"]:
         return _stop(state, "walltime_budget_exhausted", now)
-    if cfg["patience"] and state["no_progress_configurations"] >= cfg["patience"]:
+    retest = state.get("approved_retest")
+    if not retest and cfg["patience"] and state["no_progress_configurations"] >= cfg["patience"]:
         return _stop(state, "no_progress_patience", now)
-    parameters, reason = _unseen_config(state)
+    parameters, reason = ((copy.deepcopy(retest["parameters"]), "user_approved_retest")
+                          if retest else _unseen_config(state))
     if parameters is None:
         return _stop(state, reason, now)
     cid = config_id(parameters)
     prior = [t for t in state["trials"] if t["configuration_id"] == cid]
     completed_repeats = sum(t["status"] == "completed" for t in prior)
-    needed = cfg["repeats"] - completed_repeats
+    valid_repeats = sum(t["status"] == "completed" and not t.get("selection_exclusion") for t in prior)
+    needed = 1 if retest else cfg["repeats"] - valid_repeats
     if not prior and len({t["configuration_id"] for t in state["trials"]}) >= cfg["budget"]["max_configurations"]:
         return _stop(state, "configuration_budget_exhausted", now)
     if len(state["trials"]) + needed > cfg["budget"]["max_trials"]:
@@ -378,6 +482,9 @@ def next_action(state, now=None):
         "reason": reason, "reserved_requests": cost,
     }
     state["trials"].append(trial)
+    if retest:
+        trial["retest_of"] = retest["trial_id"]
+        state.pop("approved_retest")
     state["pending_trial_id"] = trial["trial_id"]
     state["charged_requests"] += cost  # Includes warmup; unknown failed consumption stays reserved.
     _event(state, "trial_allocated", trial["trial_id"], now)
@@ -435,6 +542,8 @@ def record(state, observation, now=None):
     outcome = obs.get("status")
     if outcome not in ("completed", "failed", "cancelled"):
         raise ValidationError("status must be completed, failed or cancelled")
+    _validate_telemetry(obs, cfg.get("telemetry_requirements", []))
+    anomalies = _validate_anomalies(obs)
     if outcome == "completed":
         _ui_observation(state, obs, trial["parameters"])
     else:
@@ -486,6 +595,13 @@ def record(state, observation, now=None):
                 raise ValidationError("failed trial requires startup/oom/health/benchmark failure_kind")
             operational_failure = True
     trial.update(status=outcome, observation=obs, observation_digest=encoded_digest, finished_at=timestamp(now))
+    if anomalies or (outcome == "cancelled" and trial.get("retest_of")):
+        trial["selection_exclusion"] = "anomaly_pending"
+        state["pending_anomaly"] = {"trial_id": trial["trial_id"],
+                                    "configuration_id": trial["configuration_id"],
+                                    "anomalies": copy.deepcopy(anomalies),
+                                    "reason": ("reported_anomalies" if anomalies else
+                                               "approved_retest_cancelled_requires_new_decision")}
     state["pending_trial_id"] = None
     state["ui_parameters"] = copy.deepcopy(obs["observed_parameters"])
     _event(state, "trial_recorded", {"trial_id": trial["trial_id"], "status": outcome}, now)
@@ -498,9 +614,13 @@ def record(state, observation, now=None):
     elif outcome == "cancelled":
         state["phase"], state["stop_reason"] = "paused", "trial_cancelled"
         state["resume_phase"] = "active"
+    elif anomalies:
+        if state["phase"] != "paused":
+            state["resume_phase"] = state["phase"]
+        state["phase"], state["stop_reason"] = "paused", "anomaly_requires_retest_decision"
     else:
         group = next(g for g in groups(state) if g["configuration_id"] == trial["configuration_id"])
-        if group["completed_repeats"] == cfg["repeats"]:
+        if group["valid_repeats"] == cfg["repeats"]:
             signature = sorted({canonical(g["selection_values"]) for g in pareto_frontier(state)})
             progressed = signature != state["frontier_signature"]
             is_baseline = trial["configuration_id"] == config_id(cfg["baseline_parameters"])
@@ -535,9 +655,31 @@ def resume(state, evidence, now=None):
         allowed.append(pending["parameters"])
     if not any(canonical(observed) == canonical(params) for params in allowed):
         raise ValidationError("current UI configuration is neither last observed nor pending trial")
+    pending = state.get("pending_anomaly")
+    decision = obs.get("retest_decision")
+    if pending and state.get("resume_phase") != "rollback":
+        if decision not in ("approve", "decline"):
+            raise ValidationError("anomaly requires explicit retest_decision approve or decline")
+        nonempty(obs.get("user_decision_ref"), "user_decision_ref")
+    elif decision is not None:
+        raise ValidationError("retest decision requires a pending anomaly after baseline restoration")
     state["ui_parameters"] = copy.deepcopy(observed)
     state["phase"] = state.pop("resume_phase", "active")
     _event(state, "resume_ui_verified", copy.deepcopy(obs), now)
+    if pending and decision:
+        trial = next(t for t in state["trials"] if t["trial_id"] == pending["trial_id"])
+        trial["retest_decision"] = {"decision": decision, "user_decision_ref": obs["user_decision_ref"],
+                                    "at": timestamp(now)}
+        trial["selection_exclusion"] = "anomaly_superseded" if decision == "approve" else "anomaly_unverified"
+        state.pop("pending_anomaly")
+        state["stop_reason"] = None
+        if decision == "approve":
+            state["approved_retest"] = {"trial_id": trial["trial_id"],
+                                        "parameters": copy.deepcopy(trial["parameters"])}
+        elif trial["configuration_id"] == config_id(state["config"]["baseline_parameters"]):
+            group = next(g for g in groups(state) if g["configuration_id"] == trial["configuration_id"])
+            if group["valid_repeats"] < state["config"]["repeats"]:
+                return _stop(state, "baseline_unverified_retest_declined", now)
     return {"action": "resumed", **_summary(state)}
 
 
@@ -549,6 +691,10 @@ def restore(state, evidence, now=None):
         raise ValidationError("restore requires healthy=true")
     state["ui_parameters"] = copy.deepcopy(observed)
     _event(state, "baseline_restored", copy.deepcopy(evidence), now)
+    if state.get("pending_anomaly"):
+        state["phase"], state["resume_phase"] = "paused", "active"
+        state["stop_reason"] = "anomaly_requires_retest_decision"
+        return {"action": "restored", **_summary(state)}
     if state["config"]["continue_after_failure"]:
         baseline_id = config_id(state["config"]["baseline_parameters"])
         baseline_group = next((g for g in groups(state) if g["configuration_id"] == baseline_id), None)
@@ -700,7 +846,56 @@ def load_state(path):
         raise ValidationError("saved trials exceed study budget")
     if len(expected_repetition) > cfg["budget"]["max_configurations"]:
         raise ValidationError("saved configurations exceed study budget")
+    _validate_retest_state(state)
     return state
+
+
+def _validate_retest_state(state):
+    trials = {trial["trial_id"]: trial for trial in state["trials"]}
+    waiting = []
+    used_approvals = set()
+    for trial in state["trials"]:
+        exclusion = trial.get("selection_exclusion")
+        if exclusion:
+            if exclusion not in ("anomaly_pending", "anomaly_superseded", "anomaly_unverified"):
+                raise ValidationError("invalid saved selection exclusion")
+            if not (trial.get("observation", {}).get("anomalies") or
+                    (trial.get("retest_of") and trial["status"] == "cancelled")):
+                raise ValidationError("selection exclusion has no recorded anomaly or cancelled retest")
+            if exclusion == "anomaly_pending":
+                waiting.append(trial["trial_id"])
+            else:
+                decision = object_value(trial.get("retest_decision"), "saved retest decision")
+                expected = "approve" if exclusion == "anomaly_superseded" else "decline"
+                if decision.get("decision") != expected:
+                    raise ValidationError("saved exclusion disagrees with retest decision")
+                nonempty(decision.get("user_decision_ref"), "saved user_decision_ref")
+                parse_time(decision.get("at"))
+        source_id = trial.get("retest_of")
+        if source_id:
+            source = trials.get(source_id)
+            if (not source or source.get("selection_exclusion") != "anomaly_superseded" or
+                    source["configuration_id"] != trial["configuration_id"] or source_id in used_approvals):
+                raise ValidationError("saved retest lacks a unique approved source configuration")
+            used_approvals.add(source_id)
+    pending = state.get("pending_anomaly")
+    if waiting != ([pending.get("trial_id")] if isinstance(pending, dict) else []):
+        raise ValidationError("saved anomaly confirmation gate is inconsistent")
+    if pending:
+        source = trials[pending["trial_id"]]
+        if (pending.get("configuration_id") != source["configuration_id"] or
+                pending.get("anomalies") != source["observation"].get("anomalies", []) or
+                state["phase"] not in ("paused", "rollback", "stopped", "finished")):
+            raise ValidationError("saved pending anomaly details/phase are inconsistent")
+    approved = state.get("approved_retest")
+    if approved:
+        object_value(approved, "saved approved_retest")
+        source = trials.get(approved.get("trial_id"))
+        if (pending or state["pending_trial_id"] or not source or
+                source.get("selection_exclusion") != "anomaly_superseded" or
+                source["trial_id"] in used_approvals or
+                canonical(source["parameters"]) != canonical(approved.get("parameters"))):
+            raise ValidationError("saved approved retest is inconsistent")
 
 
 def write_state(path, state):

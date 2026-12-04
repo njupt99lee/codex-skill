@@ -167,7 +167,7 @@ def validate_slo(slo, min_repeats):
         raise ValidationError("max_failure_rate must be between 0 and 1")
 
 
-def analyze_results(runs, slo=None, min_repeats=3):
+def analyze_results(runs, slo=None, min_repeats=1):
     """Summarize validated runs. Percentiles stay attached to each repetition."""
     slo = {name: (slo or {}).get(name) for name in
            ("max_ttft_p99_ms", "max_tpot_p99_ms", "max_failure_rate")}
@@ -187,6 +187,9 @@ def analyze_results(runs, slo=None, min_repeats=3):
         group = dict(zip(GROUP_FIELDS, key))
         group.update({
             "completed_repeats": len(completed),
+            "evidence_status": ("single_run_exploratory" if len(completed) == 1 else
+                                "repeated_observations" if completed else "no_completed_runs"),
+            "repeat_variance_status": "observed_repeat_range" if len(completed) > 1 else "no_repeat_variance",
             "excluded_run_ids": [r["run_id"] for r in other],
             "completed_runs": completed,
             "output_tokens_per_s": {
@@ -242,6 +245,8 @@ def analyze_results(runs, slo=None, min_repeats=3):
         group = groups[index]
         selections.append({**{k: group[k] for k in GROUP_FIELDS},
                            "group_index": index,
+                           "evidence_status": group["evidence_status"],
+                           "repeat_variance_status": group["repeat_variance_status"],
                            "mean_output_tokens_per_s": group["output_tokens_per_s"]["mean"]})
     return {"schema_version": 1, "analysis_kind": "offline_observations",
             "slo": slo, "slo_complete": complete_slo, "min_repeats": min_repeats,
@@ -266,6 +271,7 @@ def render_markdown(summary):
     lines = ["# 离线性能结果分析", "",
              "以下结果仅描述输入记录；不代表生产验收、全局最优配置或未测容量。模拟数据永不进入合格候选。",
              "每轮 p50/p99 独立保留，范围是各轮统计值的最小值与最大值，不是合并请求后的分位数。",
+             "单轮结果标记 single_run_exploratory / no_repeat_variance：无法估计跨轮波动；满足最少轮数或给定阈值不代表统计稳定。",
              "运行 failed/skipped 单列，不按零吞吐计入均值；请求失败率只汇总 completed 轮次。", "",
              f"最少完成重复轮数：{summary['min_repeats']}。"]
     if summary["slo_complete"]:
@@ -279,6 +285,8 @@ def render_markdown(summary):
         stats, requests = group["output_tokens_per_s"], group["requests"]
         stats_text = " / ".join(display(stats[k]) for k in ("mean", "median", "min", "max")) if stats else "无完成轮次"
         eligible = "满足给定 SLO" if group["eligible"] else "未入选：" + ", ".join(group["eligibility_reasons"])
+        if group["evidence_status"] == "single_run_exploratory":
+            eligible += "；single_run_exploratory / no_repeat_variance"
         lines.append(f"| {md_text(describe_group(group))} | {group['completed_repeats']} | {stats_text} | {requests['failed']} / {requests['requested']}（{display(requests['pooled_failure_rate'])}） | {md_text(eligible)} |")
     lines += ["", "## 每轮时延与跨轮范围", ""]
     for group in summary["groups"]:
@@ -420,7 +428,7 @@ def main(argv=None):
     parser.add_argument("--max-ttft-p99-ms", type=float)
     parser.add_argument("--max-tpot-p99-ms", type=float)
     parser.add_argument("--max-failure-rate", type=float, help="0 至 1；逐轮检查")
-    parser.add_argument("--min-repeats", type=int, default=3)
+    parser.add_argument("--min-repeats", type=int, default=1)
     parser.add_argument("--overwrite", action="store_true", help="只替换五个指定输出文件，保留其他文件")
     args = parser.parse_args(argv)
     try:

@@ -84,7 +84,319 @@ def measure(state, throughput=100, ttft=20, tpot=10, **updates):
     return action
 
 
+def resource(metric="device_memory_used_bytes", value=1024, **updates):
+    result = {"metric": metric, "value": value, "unit": "bytes", "scope": "device:0",
+              "aggregation": "instant", "source": "platform-ui", "evidence": "synthetic resource panel",
+              "window_start": NOW.isoformat(), "window_end": NOW.isoformat(), "sample_count": 1}
+    result.update(updates)
+    return result
+
+
+def anomaly():
+    return {"metric": "output_tokens_per_s", "observed": 5, "reference": 100,
+            "reason": "synthetic competing workload visible in platform logs",
+            "evidence": "synthetic workload log"}
+
+
+def retest_evidence(state, decision="approve"):
+    return ui_evidence(state, retest_decision=decision,
+                       user_decision_ref="synthetic user reply explicitly authorizes this one decision")
+
+
 class AutotuneTests(unittest.TestCase):
+    def test_omitted_repeats_advances_after_one_exploratory_trial(self):
+        cfg = configuration()
+        cfg.pop("repeats")
+        state = tune.init_study(cfg, NOW)
+        first = measure(state)
+        summary = tune.status(state)
+        self.assertEqual(len(summary["candidates"]), 1)
+        self.assertEqual(summary.get("evidence_level"), "single_run_exploratory")
+        self.assertFalse(summary.get("cross_run_variability_available", True))
+        self.assertNotEqual(tune.next_action(state, NOW)["configuration_id"], first["configuration_id"])
+
+    def test_explicit_three_repeat_archive_is_not_migrated(self):
+        state = tune.init_study(configuration(repeats=3), NOW)
+        measure(state)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "state.json"
+            tune.write_state(path, state)
+            loaded = tune.load_state(path)
+        self.assertEqual(loaded, state)
+        self.assertEqual(tune.next_action(loaded, NOW)["repetition"], 2)
+        self.assertEqual(tune.status(loaded)["candidates"], [])
+
+    def test_telemetry_is_visible_without_implicit_ranking_aggregation(self):
+        state = tune.init_study(configuration(telemetry_requirements=["device_memory_used_bytes"]), NOW)
+        action = tune.next_action(state, NOW)
+        self.assertEqual(action.get("telemetry_requirements"), ["device_memory_used_bytes"])
+        readings = [resource(), resource(value=2048, scope="device:1")]
+        tune.record(state, observation(state, action, telemetry=readings), NOW)
+        summary = tune.status(state)
+        self.assertEqual(summary["candidates"][0].get("per_repeat_telemetry"), [readings])
+        self.assertEqual(summary["candidates"][0]["selection_values"], {"output_tokens_per_s": 100})
+        self.assertEqual(summary.get("telemetry")[0]["entries"], readings)
+
+    def test_flat_resource_objective_and_constraint_still_work(self):
+        cfg = configuration(objectives=[{"metric": "memory_peak_bytes", "direction": "min"}],
+                            constraints={"utilization_mean_pct": {"min": 60}})
+        state = tune.init_study(cfg, NOW)
+        measure(state, metrics={"memory_peak_bytes": 2048, "utilization_mean_pct": 75})
+        candidate = tune.status(state)["candidates"][0]
+        self.assertEqual(candidate["selection_values"], {"memory_peak_bytes": 2048})
+
+    def test_telemetry_missing_and_invalid_evidence_rejected_atomically(self):
+        state = tune.init_study(configuration(telemetry_requirements=["device_memory_used_bytes"]), NOW)
+        action = tune.next_action(state, NOW)
+        cases = [None, [], [resource(value=-1)], [resource(source="guessed")],
+                 [resource(window_start="not-a-time")], [resource(window_end=(NOW-timedelta(seconds=1)).isoformat())],
+                 [resource(sample_count=0)], [resource(sample_count=1, aggregation="mean")],
+                 [resource(value=None)], [resource(evidence="")], [resource(unit="")],
+                 [resource(scope="")], [resource(aggregation="unsupported")],
+                 [resource(metric="device_utilization_pct", value=101, unit="pct")],
+                 [resource(metric="kv_cache_usage_ratio", value=1.1, unit="ratio")],
+                 [resource(metric="prefix_cache_hit_ratio", value=-0.1, unit="ratio")]]
+        for readings in cases:
+            with self.subTest(readings=readings):
+                state = tune.init_study(configuration(telemetry_requirements=["device_memory_used_bytes"]), NOW)
+                action = tune.next_action(state, NOW)
+                before = copy.deepcopy(state)
+                obs = observation(state, action)
+                if readings is not None:
+                    obs["telemetry"] = readings
+                with self.assertRaises(tune.ValidationError):
+                    tune.record(state, obs, NOW)
+                self.assertEqual(state, before)
+
+    def test_telemetry_explicit_missing_and_ui_aggregate_unknown_samples_are_preserved(self):
+        required = ["device_memory_used_bytes", "kv_cache_usage_ratio"]
+        state = tune.init_study(configuration(telemetry_requirements=required), NOW)
+        missing = resource(value=None, unavailable_reason="platform hides per-device memory")
+        for key in ("window_start", "window_end", "sample_count"):
+            missing.pop(key)
+        aggregate = resource("kv_cache_usage_ratio", 0.5, unit="ratio", scope="instance",
+                             aggregation="mean", sample_count=None,
+                             window_end=(NOW+timedelta(seconds=10)).isoformat())
+        measure(state, telemetry=[missing, aggregate])
+        self.assertEqual(tune.status(state)["candidates"][0].get("per_repeat_telemetry"), [[missing, aggregate]])
+
+    def test_bad_telemetry_requirements_are_rejected(self):
+        for requirements in ("gpu", [""], ["gpu", "gpu"], [None]):
+            with self.subTest(requirements=requirements), self.assertRaises(tune.ValidationError):
+                tune.init_study(configuration(telemetry_requirements=requirements), NOW)
+
+    def test_known_telemetry_units_and_ranges_are_enforced_independently(self):
+        cases = [("device_memory_used_bytes", 1024, "ratio"),
+                 ("device_utilization_pct", 50, "bytes"),
+                 ("device_utilization_pct", 50, "pct"),
+                 ("kv_cache_usage_ratio", 0.5, "percent"),
+                 ("prefix_cache_hit_ratio", 0.5, "bytes"),
+                 ("device_memory_used_bytes", -1, "bytes"),
+                 ("device_utilization_pct", 101, "percent"),
+                 ("kv_cache_usage_ratio", 50, "ratio"),
+                 ("prefix_cache_hit_ratio", 50, "ratio")]
+        for metric, value, unit in cases:
+            with self.subTest(metric=metric, value=value, unit=unit):
+                state = tune.init_study(configuration(), NOW)
+                action = tune.next_action(state, NOW)
+                before = copy.deepcopy(state)
+                with self.assertRaises(tune.ValidationError):
+                    tune.record(state, observation(state, action, telemetry=[resource(metric, value, unit=unit)]), NOW)
+                self.assertEqual(state, before)
+        state = tune.init_study(configuration(), NOW)
+        readings = [resource(), resource("device_utilization_pct", 50, unit="percent"),
+                    resource("device_utilization_pct", 75, unit="percent", scope="device:1"),
+                    resource("kv_cache_usage_ratio", 0.5, unit="ratio", scope="instance"),
+                    resource("prefix_cache_hit_ratio", 0.7, unit="ratio", scope="instance")]
+        measure(state, telemetry=readings)
+        self.assertEqual(tune.status(state)["candidates"][0]["per_repeat_telemetry"], [readings])
+
+    def test_anomaly_pauses_without_spending_and_requires_explicit_user_decision(self):
+        state = tune.init_study(configuration(), NOW)
+        action = measure(state, throughput=5, anomalies=[anomaly()])
+        self.assertEqual(state["trials"][0]["status"], "completed")
+        self.assertEqual(tune.status(state)["candidates"], [])
+        before = copy.deepcopy(state)
+        for _ in range(2):
+            result = tune.next_action(state, NOW)
+            self.assertEqual(result["action"], "ask_retest_confirmation")
+            self.assertEqual(result["pending_anomaly"]["trial_id"], action["trial_id"])
+        self.assertEqual(state, before)
+        for evidence in (ui_evidence(state), ui_evidence(state, retest_decision="approve"),
+                         ui_evidence(state, retest_decision="maybe", user_decision_ref="reply")):
+            with self.assertRaises(tune.ValidationError):
+                tune.resume(state, evidence, NOW)
+            self.assertEqual(state, before)
+
+    def test_approved_retest_is_one_budgeted_trial_and_keeps_bad_round(self):
+        state = tune.init_study(configuration(), NOW)
+        first = measure(state, throughput=5, anomalies=[anomaly()])
+        original = copy.deepcopy(state["trials"][0]["observation"])
+        self.assertEqual(state["phase"], "paused")
+        tune.resume(state, retest_evidence(state), NOW)
+        second = measure(state, throughput=100)
+        self.assertEqual(second["configuration_id"], first["configuration_id"])
+        self.assertEqual(second["reason"], "user_approved_retest")
+        self.assertEqual(state["charged_requests"], 24)
+        self.assertEqual(state["trials"][0]["observation"], original)
+        candidate = tune.status(state)["candidates"][0]
+        self.assertEqual(candidate["selection_values"], {"output_tokens_per_s": 100})
+        self.assertEqual(candidate["completed_repeats"], 2)
+        self.assertEqual(candidate["valid_repeats"], 1)
+        self.assertFalse(candidate["cross_run_variability_available"])
+        self.assertNotEqual(tune.next_action(state, NOW)["configuration_id"], first["configuration_id"])
+
+    def test_retest_anomaly_requires_a_fresh_decision_and_survives_reload(self):
+        state = tune.init_study(configuration(), NOW)
+        measure(state, anomalies=[anomaly()])
+        self.assertEqual(state["phase"], "paused")
+        tune.resume(state, retest_evidence(state), NOW)
+        measure(state, anomalies=[anomaly()])
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "state.json"
+            tune.write_state(path, state)
+            loaded = tune.load_state(path)
+        self.assertEqual(tune.next_action(loaded, NOW)["action"], "ask_retest_confirmation")
+        with self.assertRaises(tune.ValidationError):
+            tune.resume(loaded, ui_evidence(loaded), NOW)
+        self.assertEqual(loaded["charged_requests"], 24)
+
+    def test_declined_candidate_is_unverified_and_skipped(self):
+        state = tune.init_study(configuration(), NOW)
+        baseline = measure(state)
+        anomalous = measure(state, throughput=1000, anomalies=[anomaly()])
+        self.assertEqual(state["phase"], "paused")
+        tune.resume(state, retest_evidence(state, "decline"), NOW)
+        self.assertEqual([g["configuration_id"] for g in tune.status(state)["candidates"]], [baseline["configuration_id"]])
+        self.assertEqual(state["trials"][1]["selection_exclusion"], "anomaly_unverified")
+        self.assertNotEqual(tune.next_action(state, NOW)["configuration_id"], anomalous["configuration_id"])
+
+    def test_declined_anomalous_baseline_stops_without_comparison(self):
+        state = tune.init_study(configuration(), NOW)
+        measure(state, anomalies=[anomaly()])
+        self.assertEqual(state["phase"], "paused")
+        result = tune.resume(state, retest_evidence(state, "decline"), NOW)
+        self.assertEqual(result["action"], "stop")
+        self.assertEqual(result["stop_reason"], "baseline_unverified_retest_declined")
+        self.assertEqual(len(state["trials"]), 1)
+
+    def test_finalized_baseline_can_reload_with_unresolved_anomaly_audit(self):
+        state = tune.init_study(configuration(), NOW)
+        action = measure(state, anomalies=[anomaly()])
+        pending = copy.deepcopy(state["pending_anomaly"])
+        tune.stop_study(state, "user ends search without deciding on retest", NOW)
+        tune.finalize(state, action["configuration_id"], ui_evidence(state), NOW)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "state.json"
+            tune.write_state(path, state)
+            try:
+                loaded = tune.load_state(path)
+            except tune.ValidationError as exc:
+                self.fail("finalized state with unresolved audit must be reloadable: " + str(exc))
+        self.assertEqual(loaded["pending_anomaly"], pending)
+        self.assertNotIn("retest_decision", loaded["trials"][0])
+        before = copy.deepcopy(loaded)
+        self.assertEqual(tune.next_action(loaded, NOW)["action"], "stop")
+        self.assertEqual(tune.status(loaded)["pending_anomaly"], pending)
+        self.assertEqual(tune.status(loaded)["candidates"], [])
+        self.assertEqual(loaded, before)
+
+    def test_approved_retest_stops_if_original_budget_is_exhausted(self):
+        for limit in ("max_trials", "max_total_requests"):
+            cfg = configuration()
+            cfg["budget"][limit] = 1 if limit == "max_trials" else 12
+            state = tune.init_study(cfg, NOW)
+            measure(state, anomalies=[anomaly()])
+            self.assertEqual(state["phase"], "paused")
+            tune.resume(state, retest_evidence(state), NOW)
+            result = tune.next_action(state, NOW)
+            self.assertEqual(result["action"], "stop")
+            self.assertIn("budget", result["stop_reason"])
+            self.assertEqual(len(state["trials"]), 1)
+
+    def test_anomalous_oom_rolls_back_before_confirmation(self):
+        state = tune.init_study(configuration(), NOW)
+        action = tune.next_action(state, NOW)
+        tune.record(state, failed_observation(state, action, failure_kind="oom", anomalies=[anomaly()]), NOW)
+        self.assertEqual(tune.next_action(state, NOW)["action"], "rollback")
+        tune.restore(state, ui_evidence(state, state["config"]["baseline_parameters"]), NOW)
+        self.assertEqual(tune.next_action(state, NOW)["action"], "ask_retest_confirmation")
+        tune.resume(state, retest_evidence(state), NOW)
+        measure(state)
+        self.assertEqual(len(tune.status(state)["candidates"]), 1)
+
+    def test_late_anomaly_preserves_user_pause_and_does_not_auto_repeat(self):
+        state = tune.init_study(configuration(), NOW)
+        action = tune.next_action(state, NOW)
+        tune.pause(state, "explicit user pause", NOW)
+        tune.record(state, observation(state, action, anomalies=[anomaly()]), NOW)
+        self.assertEqual(state["phase"], "paused")
+        self.assertEqual(tune.next_action(state, NOW)["action"], "ask_retest_confirmation")
+        self.assertEqual(state["charged_requests"], 12)
+
+    def test_anomaly_requires_reason_evidence_and_finite_optional_values(self):
+        state = tune.init_study(configuration(), NOW)
+        action = tune.next_action(state, NOW)
+        for changes in ({"reason": ""}, {"evidence": ""}, {"metric": ""}, {"observed": "low"}):
+            state = tune.init_study(configuration(), NOW)
+            action = tune.next_action(state, NOW)
+            with self.subTest(changes=changes), self.assertRaises(tune.ValidationError):
+                tune.record(state, observation(state, action, anomalies=[{**anomaly(), **changes}]), NOW)
+        state = tune.init_study(configuration(), NOW)
+        action = tune.next_action(state, NOW)
+        tune.record(state, observation(state, action, anomalies=[{**anomaly(), "observed": None, "reference": None}]), NOW)
+        self.assertEqual(tune.next_action(state, NOW)["action"], "ask_retest_confirmation")
+
+    def test_cancelled_approved_retest_requires_a_new_decision(self):
+        state = tune.init_study(configuration(), NOW)
+        measure(state, anomalies=[anomaly()])
+        tune.resume(state, retest_evidence(state), NOW)
+        action = tune.next_action(state, NOW)
+        tune.record(state, failed_observation(state, action, status="cancelled", reason="user cancelled platform job"), NOW)
+        self.assertEqual(tune.next_action(state, NOW)["action"], "ask_retest_confirmation")
+        with self.assertRaises(tune.ValidationError):
+            tune.resume(state, ui_evidence(state), NOW)
+        self.assertEqual(len(state["trials"]), 2)
+        self.assertEqual(state["charged_requests"], 24)
+
+    def test_failed_retest_retains_both_raw_results_and_failure_statistics(self):
+        state = tune.init_study(configuration(), NOW)
+        measure(state, anomalies=[anomaly()])
+        original = copy.deepcopy(state["trials"][0]["observation"])
+        tune.resume(state, retest_evidence(state), NOW)
+        action = tune.next_action(state, NOW)
+        tune.record(state, failed_observation(state, action, failure_kind="oom"), NOW)
+        self.assertEqual(tune.next_action(state, NOW)["action"], "rollback")
+        tune.restore(state, ui_evidence(state, state["config"]["baseline_parameters"]), NOW)
+        self.assertEqual(state["trials"][0]["observation"], original)
+        self.assertEqual(tune.groups(state)[0]["failed_trials"], [action["trial_id"]])
+        self.assertEqual(tune.status(state)["candidates"], [])
+        self.assertEqual(tune.next_action(state, NOW)["action"], "stop")
+
+    def test_reload_rejects_missing_confirmation_gate_and_unbacked_retest(self):
+        state = tune.init_study(configuration(), NOW)
+        first = measure(state, anomalies=[anomaly()])
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "state.json"
+            bad = copy.deepcopy(state)
+            bad.pop("pending_anomaly", None)
+            bad["phase"] = "active"
+            tune.write_state(path, bad)
+            with self.assertRaises(tune.ValidationError):
+                tune.load_state(path)
+            tune.resume(state, retest_evidence(state), NOW)
+            tune.write_state(path, state)
+            self.assertEqual(tune.load_state(path), state)
+            bad = copy.deepcopy(state)
+            bad["trials"][0].pop("retest_decision", None)
+            tune.write_state(path, bad)
+            with self.assertRaises(tune.ValidationError):
+                tune.load_state(path)
+            action = tune.next_action(state, NOW)
+            self.assertEqual(action["configuration_id"], first["configuration_id"])
+            tune.write_state(path, state)
+            self.assertEqual(tune.load_state(path), state)
+
     def test_baseline_first_and_next_is_idempotent(self):
         state = tune.init_study(configuration(), NOW)
         first = tune.next_action(state, NOW)
